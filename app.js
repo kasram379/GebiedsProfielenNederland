@@ -52,6 +52,8 @@ function csvValue(v){return Number.isFinite(v)?v:''}
 let activeData, nationalTotals, exportJob = null;
 const summaryCache = new WeakMap();
 function sourceValue(data,k,i,h) {
+ // Virtual series 8: net energy, only for slots with both source values.
+ if(k===8)return sourceValue(data,0,i,h)-sourceValue(data,1,i,h);
  const v=data.arrays[k][i*N+h];
  return v===NULL || v===undefined ? NaN : v;
 }
@@ -130,11 +132,11 @@ function installFeatures(){
  $('export').after(exports);
  $('exportCity').onclick=()=>exportCSV('city');$('exportNeighbourhoods').onclick=()=>exportCSV('neighbourhoods');
  $('cancelExport').onclick=()=>{if(exportJob)exportJob.cancelled=true};
- const guide=$('quick-start');if(guide){const p=document.createElement('p');p.className='subtle';p.textContent='Nieuw: kies Hele bronjaar voor dagtotalen. Onder de selectie staan uur- en jaaraandelen. Met de extra downloadknoppen exporteer je de hele gemeente als totaal of per buurt.';guide.append(p)}
+ const guide=$('quick-start');if(guide){const p=document.createElement('p');p.className='subtle';p.textContent='Nieuw: kies Hele bronjaar voor dagtotalen. De elektriciteitsgrafieken tonen afname, invoeding en net afname (blauw gestreept). Onder de selectie staan uur- en jaaraandelen. Met de extra downloadknoppen exporteer je de hele gemeente als totaal of per buurt.';guide.append(p)}
 }
 function chartPoints(){
- const yearly=$('range').value==='year',ks=metric===3?[3]:[0,1];
- if(yearly){chartStart=0;chartEnd=N;return sumStats(activeData,sel,metric===3?5:0).daily.map((d,i)=>({hour:d.hour,values:ks.map(k=>{const x=sumStats(activeData,sel,k===3?5:k).daily[i];return x?.valid?x.total/(k===3?1:1000):NaN})}))}
+ const yearly=$('range').value==='year',ks=metric===3?[3]:[0,1,2];
+ if(yearly){chartStart=0;chartEnd=N;return sumStats(activeData,sel,metric===3?5:0).daily.map((d,i)=>({hour:d.hour,values:ks.map(k=>{const x=sumStats(activeData,sel,k===3?5:k===2?8:k).daily[i];return x?.valid?x.total/(k===3?1:1000):NaN})}))}
  const span=+$('range').value;chartStart=span===24?Math.floor(t/24)*24:Math.min(Math.max(0,N-span),Math.max(0,Math.floor(t/24)*24-72));chartEnd=Math.min(N,chartStart+span);
  return Array.from({length:chartEnd-chartStart},(_,i)=>({hour:chartStart+i,values:ks.map(k=>val(k,sel,chartStart+i))}));
 }
@@ -146,13 +148,14 @@ function drawChart(){
  ymax*=1.08;ymin*=1.08;
  const x=j=>L+(j-chartStart)/Math.max(1,chartEnd-chartStart-1)*(w-L-R),y=v=>h-B-(v-ymin)/(ymax-ymin)*(h-T-B);
  $('charttitle').textContent=(isGas?'Gas':'Elektriciteit')+(yearly?' · bronjaar':' · uurprofiel');
- $('chartkey').textContent=(isGas?'Gasafname':'Groen: afname · paars: invoeding')+' · '+unit(metric)+(yearly?' per dag · som beschikbare uren':' per uur');
+ $('chartkey').textContent=(isGas?'Gasafname':'Groen: afname · paars: invoeding · blauw gestreept: net afname')+' · '+unit(metric)+(yearly?' per dag · som beschikbare uren':' per uur')+(isGas?'':' · Netto alleen voor tijdslots met beide waarden.');
  $('plotHint').textContent=yearly?'Klik in de grafiek om een dag te kiezen. Beweeg over de lijn voor dagtotalen.':'Klik in de grafiek om een uur te kiezen.';
  canvas.setAttribute('aria-label',(yearly?'Dagtotalen over het bronjaar':'Uurprofiel')+' van '+meta[sel].name);
  ctx.font='10px system-ui';ctx.fillStyle='#667a74';ctx.strokeStyle='#e4eae4';
  for(let q=0;q<=2;q++){const v=ymin+(ymax-ymin)*q/2;ctx.beginPath();ctx.moveTo(L,y(v));ctx.lineTo(w-R,y(v));ctx.stroke();ctx.fillText(fmt(v,ymax<10?1:0),2,y(v)+3)}
- for(let k=0;k<(isGas?1:2);k++){
-  ctx.beginPath();ctx.strokeStyle=isGas?'#995308':k===1?'#8662a8':'#137c68';ctx.lineWidth=1.6;let connected=false;
+ if(ymin<0){ctx.beginPath();ctx.strokeStyle='#96a79f';ctx.moveTo(L,y(0));ctx.lineTo(w-R,y(0));ctx.stroke()}
+ for(let k=0;k<(isGas?1:3);k++){
+  ctx.beginPath();ctx.strokeStyle=isGas?'#995308':k===2?'#2765ad':k===1?'#8662a8':'#137c68';ctx.lineWidth=k===2?2:1.6;ctx.setLineDash(k===2?[5,3]:[]);let connected=false;
   for(const p of points){const v=p.values[k];if(!Number.isFinite(v)){connected=false;continue}if(!connected)ctx.moveTo(x(p.hour),y(v));else ctx.lineTo(x(p.hour),y(v));connected=true}ctx.stroke();
  }
  ctx.strokeStyle='#bf8d35';ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(x(t),T);ctx.lineTo(x(t),h-B);ctx.stroke();ctx.setLineDash([]);ctx.fillStyle='#667a74';
@@ -162,8 +165,8 @@ function drawChart(){
 }
 function chartHour(e){const r=$('chart').getBoundingClientRect(),q=Math.max(0,Math.min(1,(e.clientX-r.left-58)/Math.max(1,r.width-68))),h=chartStart+Math.round(q*(chartEnd-chartStart-1));return $('range').value==='year'?Math.floor(h/24)*24:h}
 function chartHover(e){
- const j=chartHour(e);if($('range').value!=='year'){$('plotHint').textContent=stamp(j)+' · '+fmt(val(metric,sel,j))+' '+unit(metric)+'/uur';return}
- const ks=metric===3?[5]:[0,1],vals=ks.map(k=>{const d=sumStats(activeData,sel,k).daily[Math.floor(j/24)];return (k===5?'gas':k===0?'afname':'invoeding')+': '+fmt(d.valid?d.total/(k===5?1:1000):NaN)+' '+(k===5?'m³':'MWh')+' ('+d.valid+' tijdslots met waarde)'});
+ const j=chartHour(e);if($('range').value!=='year'){const ks=metric===3?[3]:[0,1,2];$('plotHint').textContent=stamp(j)+' · '+ks.map(k=>(k===3?'gas':k===2?'net afname':k===0?'afname':'invoeding')+': '+fmt(val(k,sel,j))+' '+unit(k)+'/uur').join(' / ');return}
+ const ks=metric===3?[5]:[0,1,8],vals=ks.map(k=>{const d=sumStats(activeData,sel,k).daily[Math.floor(j/24)];return (k===5?'gas':k===8?'net afname':k===0?'afname':'invoeding')+': '+fmt(d.valid?d.total/(k===5?1:1000):NaN)+' '+(k===5?'m³':'MWh')+' ('+d.valid+' tijdslots met waarde)'});
  $('plotHint').textContent=stamp(j).slice(0,10)+' · '+vals.join(' / ')+' · dagtotaal beschikbare waarden';
 }
 const CSV_HEADER='Gemeente;Wijk;Buurt;Bronkloktijd;Elektriciteit_duur_uren;Gas_duur_uren;Afname_kWh_som;Invoeding_kWh_som;Net_afname_kWh_som;Gas_m3_som;Elektriciteit_bronregels;Ontbrekende_afname;Ontbrekende_invoeding;Gas_bronregels;Ontbrekende_gas;Klokstatus';
